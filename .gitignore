@@ -1,0 +1,19 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+
+# Secrets and local config
+.env
+.env.*
+!.env.example
+
+# Generated data (reproducible from scripts)
+data/generated/
+
+# OS / editor
+.DS_Store
+.idea/
+.vscode/
