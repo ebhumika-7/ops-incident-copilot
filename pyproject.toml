@@ -1,6 +1,6 @@
 [project]
 name = "ops-incident-copilot"
-version = "0.1.0"
+version = "0.1.2"
 description = "Multi-agent incident diagnosis with hybrid retrieval and a human-approval gate"
 requires-python = ">=3.12"
 dependencies = [

@@ -108,6 +108,7 @@ async def _run_scenario(
         await service.decide(row["approval_id"], "rejected", "evaluation", None)
         await service.wait(run_id)
         return score(scenario, row["result"], steps), (
+            f"({row['result']['diagnosis']['category']}) "
             f"{row['result']['diagnosis']['root_cause']} {cost}"
         )
     finally:
