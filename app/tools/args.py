@@ -31,7 +31,12 @@ class TimeRangeArgs(ToolArgs):
 
 
 class SearchLogsArgs(TimeRangeArgs):
-    query: Query = Field(description="What to look for: a description, an error text or an id.")
+    query: str | None = Field(
+        None,
+        max_length=500,
+        description="What to look for: a description, an error text or an id. "
+        "Omit to list the most frequent messages.",
+    )
     service: ServiceName | None = Field(None, description="Only this service.")
     levels: list[Literal["INFO", "WARN", "ERROR"]] | None = Field(
         None, min_length=1, description="Only these log levels."
@@ -40,7 +45,9 @@ class SearchLogsArgs(TimeRangeArgs):
 
 
 class QueryMetricsArgs(TimeRangeArgs):
-    metric: Metric
+    metric: Metric | None = Field(
+        None, description="Omit for an overview of every metric that changed, on any service."
+    )
     service: ServiceName | None = Field(
         None, description="One service, with a time series. Omit to compare all services."
     )

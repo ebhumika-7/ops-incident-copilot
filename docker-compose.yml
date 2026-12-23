@@ -24,6 +24,7 @@ services:
       # The default key is for local use only
       API_KEY: ${API_KEY:-local-dev-key}
       LLM_MODEL: ${LLM_MODEL:-}
+      LLM_REQUESTS_PER_MINUTE: ${LLM_REQUESTS_PER_MINUTE:-0}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       GROQ_API_KEY: ${GROQ_API_KEY:-}

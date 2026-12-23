@@ -1,8 +1,9 @@
 """Agents backed by a language model, through LangChain so any provider can be used.
 
-Structured answers are requested as JSON in the prompt and validated with Pydantic, instead of
-through provider-specific features: forced tool calls and JSON modes are not supported by every
-model. An invalid answer is sent back with the validation error.
+Agents with tools hand in their answer by calling the `json` tool; the others reply with JSON. A
+JSON reply is accepted from both. Provider-specific features such as forced tool calls and JSON
+modes are avoided because not every model supports them. Every answer is validated with Pydantic,
+and an invalid one is sent back with the validation error.
 """
 
 import asyncio
@@ -12,16 +13,21 @@ from typing import Any, TypeVar
 
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
+from langchain_core.rate_limiters import InMemoryRateLimiter
 from pydantic import BaseModel, ValidationError
 
 from app.agents.schemas import Brief, Diagnosis, Findings, Incident, RemediationPlan
 from app.agents.trace import RunContext, timed
+from app.config import settings
 from app.tools.toolbox import TOOLS, ToolError
 
 T = TypeVar("T", bound=BaseModel)
 
 MAX_TOOL_ROUNDS = 6
 MAX_REPAIRS = 2
+SUBMIT = "json"  # the name gpt-oss models use for this even when no such tool exists
+REJECTIONS = ("tool_use_failed", "output_parse_failed")
+MAX_RETRIES = 8  # the provider clients wait as long as a rate-limit response asks them to
 API_KEYS = {
     "anthropic": "ANTHROPIC_API_KEY",
     "openai": "OPENAI_API_KEY",
@@ -42,8 +48,8 @@ TASKS = {
     "including warnings before the alert. Follow errors that name another service into that "
     "service's own logs.",
     "metrics analyst": "Find which services changed, how, and in what order, and which deploys "
-    "came shortly before. Compare all services before looking at one closely. Deploys that do "
-    "not fit the timing or the symptoms are coincidences.",
+    "came shortly before. Start with the overview of all services, then look at one closely. "
+    "Deploys that do not fit the timing or the symptoms are coincidences.",
     "root-cause synthesizer": "Combine the findings into one root cause. Separate the service "
     "where the problem originates from services that only show symptoms. Blame a deploy only if "
     "the evidence links it to the failure. Lower your confidence if key evidence is missing.",
@@ -54,6 +60,19 @@ TASKS = {
 
 class LLMError(Exception):
     """The model did not produce a usable answer."""
+
+
+class RejectedReply(Exception):
+    """The provider refused to return the model's reply because it was malformed."""
+
+
+def _rejection(exc: Exception) -> str | None:
+    """Groq checks replies itself: a bad tool call or format fails the whole request."""
+    body = getattr(exc, "body", None)
+    error = body.get("error") if isinstance(body, dict) else None
+    if isinstance(error, dict) and error.get("code") in REJECTIONS:
+        return str(error.get("message"))
+    return None
 
 
 def load_chat_model(model: str) -> BaseChatModel:
@@ -67,7 +86,19 @@ def load_chat_model(model: str) -> BaseChatModel:
         raise ValueError(f"unknown LLM provider {provider!r}; use one of {', '.join(API_KEYS)}")
     if not os.environ.get(key):
         raise ValueError(f"LLM_MODEL is {model!r} but {key} is not set")
-    return init_chat_model(name, model_provider=provider, max_tokens=16_000, timeout=180)
+    limiter = None
+    if settings.llm_requests_per_minute:
+        limiter = InMemoryRateLimiter(
+            requests_per_second=settings.llm_requests_per_minute / 60, max_bucket_size=1
+        )
+    return init_chat_model(
+        name,
+        model_provider=provider,
+        max_tokens=16_000,
+        timeout=180,
+        max_retries=MAX_RETRIES,
+        rate_limiter=limiter,
+    )
 
 
 class LLMBrain:
@@ -115,28 +146,67 @@ class LLMBrain:
     ) -> T:
         """Let the model call tools until it answers, then validate the answer."""
         agent = role.replace(" ", "_").replace("-", "_")
-        model = self.model.bind_tools([TOOLS[name].schema() for name in tools]) if tools else None
+        schema = answer.model_json_schema()
+        model: Any = self.model
+        if tools:
+            submit = {
+                "name": SUBMIT,
+                "description": "Hand in the final answer.",
+                "parameters": schema,
+            }
+            model = model.bind_tools(
+                [
+                    *(TOOLS[name].schema() for name in tools),
+                    {"type": "function", "function": submit},
+                ]
+            )
+            how = f"Use the tools to investigate. When done, answer with the {SUBMIT} tool, once."
+        else:
+            how = "Reply with only a JSON object that matches this schema:\n" + json.dumps(schema)
         request = "\n\n".join(
             f"<{key}>\n{_to_json(value)}\n</{key}>" for key, value in data.items()
         )
         messages: list[BaseMessage] = [
             SystemMessage(SYSTEM.format(role=role, task=TASKS[role])),
-            HumanMessage(
-                f"{request}\n\n"
-                + ("Use the tools to investigate. When you are done, reply" if tools else "Reply")
-                + " with only a JSON object that matches this schema:\n"
-                + json.dumps(answer.model_json_schema())
-            ),
+            HumanMessage(f"{request}\n\n{how}"),
         ]
         rounds = repairs = 0
         while True:
-            reply = await self._call(ctx, agent, model or self.model, messages)
+            try:
+                reply = await self._call(ctx, agent, model, messages)
+            except RejectedReply as exc:
+                repairs += 1
+                if repairs > MAX_REPAIRS:
+                    raise LLMError(f"{role} kept sending malformed replies") from exc
+                names = ", ".join([*tools, SUBMIT]) if tools else "none"
+                messages.append(
+                    HumanMessage(
+                        f"Your last reply was rejected: {exc}\nThe only tools are: {names}. "
+                        f"The final answer must match this schema:\n{json.dumps(schema)}"
+                    )
+                )
+                continue
             messages.append(reply)
+            submitted = next((c for c in reply.tool_calls if c["name"] == SUBMIT), None)
+            if submitted:
+                try:
+                    return answer.model_validate(submitted["args"])
+                except ValidationError as exc:
+                    repairs += 1
+                    if repairs > MAX_REPAIRS:
+                        raise LLMError(f"{role} did not submit a valid {answer.__name__}") from exc
+                    problem = f"Not accepted, submit it again.\n{exc}"
+                    messages += [
+                        ToolMessage(problem, tool_call_id=c["id"], status="error")
+                        for c in [*reply.tool_calls, *reply.invalid_tool_calls]
+                    ]
+                    continue
             if reply.tool_calls or reply.invalid_tool_calls:
                 rounds += 1
                 if rounds > MAX_TOOL_ROUNDS + 1:
                     raise LLMError(f"{role} kept calling tools instead of answering")
                 messages += await self._run_tools(ctx, agent, reply, tools, rounds)
+                repairs = 0  # the limit is for mistakes in a row
                 continue
             try:
                 return answer.model_validate_json(_extract_json(str(reply.text)))
@@ -152,6 +222,9 @@ class LLMBrain:
         try:
             reply, latency_ms = await timed(lambda: model.ainvoke(messages))
         except Exception as exc:
+            if rejected := _rejection(exc):
+                await ctx.recorder.record(agent, "tool_call", error=rejected)
+                raise RejectedReply(rejected) from exc
             await ctx.recorder.record(agent, "error", error=f"{type(exc).__name__}: {exc}")
             raise LLMError(f"model call failed: {type(exc).__name__}") from exc
         await ctx.recorder.record(
@@ -172,7 +245,7 @@ class LLMBrain:
     ) -> list[ToolMessage]:
         async def run_one(call: dict) -> ToolMessage:
             if rounds > MAX_TOOL_ROUNDS:
-                text, status = "Tool budget used up. Answer now with what you have.", "error"
+                text, status = f"Tool budget used up. Call the {SUBMIT} tool now.", "error"
             elif call["name"] not in allowed:
                 text, status = f"Unknown tool. Available: {', '.join(allowed)}", "error"
             else:

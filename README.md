@@ -53,6 +53,8 @@ LLM_MODEL=anthropic:claude-opus-5-6    # or openai:..., groq:..., google_genai:.
 ANTHROPIC_API_KEY=...
 ```
 
+On a free tier, set `LLM_REQUESTS_PER_MINUTE` to stay within its rate limit. Use `python -m app.evals.diagnosis --scenario ID` to evaluate one scenario at a time.
+
 ## API
 
 Every endpoint except the health checks needs an `X-API-Key` header.
@@ -85,17 +87,30 @@ Hybrid search is the best at finding the right runbook. On logs it is level with
 
 Each scenario is scored against its known root cause (`python -m app.evals.diagnosis`). "Root cause" needs both the right service and the right category.
 
+**Language model:** `google_genai:gemini-3.5-flash-lite`, one run per scenario on 23 December 2026, no reruns for a better score.
+
 | Scenario | root cause | service | category | version | runbook | evidence recall | tool success | tool coverage |
 |---|---|---|---|---|---|---|---|---|
-| checkout-connection-leak | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 |
-| notification-memory-leak | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 |
-| payments-bad-deploy | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 |
-| inventory-missing-index | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 0.75 | 1.00 | 1.00 |
-| auth-certificate-expiry | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 |
-| gateway-traffic-surge | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 0.75 | 1.00 | 1.00 |
+| checkout-connection-leak | 0.00 | 1.00 | 0.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 |
+| notification-memory-leak | 0.00 | 1.00 | 0.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 |
+| payments-bad-deploy | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 0.67 | 1.00 | 1.00 |
+| inventory-missing-index | 0.00 | 1.00 | 0.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 |
+| auth-certificate-expiry | failed | failed | failed | failed | failed | failed | failed | failed |
+| gateway-traffic-surge | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 |
+| **Average** | **0.33** | **0.83** | **0.33** | **0.83** | **0.83** | **0.78** | **0.83** | **0.83** |
+
+- **It named the right service and the right version in 5 of 6 scenarios.** In all five, the written diagnosis matches the known cause.
+- **Strict root-cause accuracy is 2 of 6.** In three scenarios the model picked a different category label from the ground truth. The categories overlap: a deploy that leaks connections could be called a bad deploy or resource exhaustion.
+- **One run failed.** On the expired certificate, the metrics analyst kept calling tools until its budget ran out and never answered. It counts as zero in every average.
+- One run per scenario is a small sample, and results will vary between runs and models. A run took 13 to 19 model calls and 20,000 to 42,000 tokens.
+
+**Rule-based baseline**, for comparison:
+
+| | root cause | service | category | version | runbook | evidence recall | tool success | tool coverage |
+|---|---|---|---|---|---|---|---|---|
 | **Average** | **1.00** | **1.00** | **1.00** | **1.00** | **1.00** | **0.92** | **1.00** | **1.00** |
 
-**These are the scores of the rule-based baseline, not of a language model.** Its rules were written with these six scenarios in view, so the numbers show that the pipeline works end to end, not that it would diagnose an unseen incident. No language model has been evaluated yet. With a key configured, the same command scores one.
+The baseline's rules were written with these six scenarios in view, so its score shows that the pipeline works end to end, not that it would diagnose an unseen incident.
 
 ## Development
 
