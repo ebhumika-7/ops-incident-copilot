@@ -8,6 +8,7 @@ and an invalid one is sent back with the validation error.
 
 import asyncio
 import json
+import logging
 import os
 from typing import Any, TypeVar
 
@@ -21,10 +22,12 @@ from app.agents.trace import RunContext, timed
 from app.config import settings
 from app.tools.toolbox import TOOLS, ToolError
 
+logger = logging.getLogger("ops_copilot.llm")
 T = TypeVar("T", bound=BaseModel)
 
 MAX_TOOL_ROUNDS = 6
 MAX_REPAIRS = 2
+RECONNECT_DELAYS = (1, 5, 15)  # seconds
 SUBMIT = "json"  # the name gpt-oss models use for this even when no such tool exists
 REJECTIONS = ("tool_use_failed", "output_parse_failed")
 MAX_RETRIES = 8  # the provider clients wait as long as a rate-limit response asks them to
@@ -73,6 +76,25 @@ def _rejection(exc: Exception) -> str | None:
     if isinstance(error, dict) and error.get("code") in REJECTIONS:
         return str(error.get("message"))
     return None
+
+
+def _connection_lost(exc: Exception) -> bool:
+    """Matched by name, because the provider clients use different HTTP libraries."""
+    names = {cls.__name__ for cls in type(exc).__mro__}
+    return bool(names & {"TransportError", "ProtocolError", "NetworkError", "ConnectionError"})
+
+
+async def _invoke(model: Any, messages: list[BaseMessage]) -> AIMessage:
+    """Call the model, trying again if the connection drops. Not every client does this itself."""
+    for delay in RECONNECT_DELAYS:
+        try:
+            return await model.ainvoke(messages)
+        except Exception as exc:
+            if not _connection_lost(exc):
+                raise
+            logger.warning("connection to the model lost (%s), trying again", type(exc).__name__)
+            await asyncio.sleep(delay)
+    return await model.ainvoke(messages)
 
 
 def load_chat_model(model: str) -> BaseChatModel:
@@ -240,7 +262,7 @@ class LLMBrain:
         self, ctx: RunContext, agent: str, model: Any, messages: list[BaseMessage]
     ) -> AIMessage:
         try:
-            reply, latency_ms = await timed(lambda: model.ainvoke(messages))
+            reply, latency_ms = await timed(lambda: _invoke(model, messages))
         except Exception as exc:
             if rejected := _rejection(exc):
                 await ctx.recorder.record(agent, "tool_call", error=rejected)
