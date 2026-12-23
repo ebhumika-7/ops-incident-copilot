@@ -11,8 +11,8 @@ ENV PYTHONUNBUFFERED=1 \
 WORKDIR /app
 
 # Dependencies first, so this layer is cached until pyproject/uv.lock change
-COPY pyproject.toml uv.lock* ./
-RUN uv sync --no-dev
+COPY pyproject.toml uv.lock ./
+RUN uv sync --no-dev --locked
 
 COPY app ./app
 

@@ -41,6 +41,12 @@ Then open:
 - http://localhost:8000/health/db (database reachable, shows the pgvector version)
 - http://localhost:8000/docs (interactive API docs)
 
+Load the synthetic incident data (repeatable; wipes and reloads the tables):
+
+```bash
+docker compose exec api python -m app.sim.generate
+```
+
 Reset the database (wipes local data, re-applies `db/init/*.sql`): `docker compose down -v`
 
 ## Local development
