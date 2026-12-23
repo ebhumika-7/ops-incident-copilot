@@ -87,7 +87,7 @@ Hybrid search is the best at finding the right runbook. On logs it is level with
 
 Each scenario is scored against its known root cause (`python -m app.evals.diagnosis`). "Root cause" needs both the right service and the right category.
 
-**Language model:** `google_genai:gemini-3.5-flash-lite`, one run per scenario on 23 December 2026, no reruns for a better score.
+**Language model:** `google_genai:gemini-3.5-flash-lite`, one run per scenario on 23 December 2026. The first result of each scenario counts.
 
 | Scenario | root cause | service | category | version | runbook | evidence recall | tool success | tool coverage |
 |---|---|---|---|---|---|---|---|---|
@@ -95,14 +95,15 @@ Each scenario is scored against its known root cause (`python -m app.evals.diagn
 | notification-memory-leak | 0.00 | 1.00 | 0.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 |
 | payments-bad-deploy | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 0.67 | 1.00 | 1.00 |
 | inventory-missing-index | 0.00 | 1.00 | 0.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 |
-| auth-certificate-expiry | failed | failed | failed | failed | failed | failed | failed | failed |
+| auth-certificate-expiry | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 0.67 | 1.00 | 1.00 |
 | gateway-traffic-surge | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 |
-| **Average** | **0.33** | **0.83** | **0.33** | **0.83** | **0.83** | **0.78** | **0.83** | **0.83** |
+| **Average** | **0.50** | **1.00** | **0.50** | **1.00** | **1.00** | **0.89** | **1.00** | **1.00** |
+| *Average in v0.1.0* | 0.33 | 0.83 | 0.33 | 0.83 | 0.83 | 0.78 | 0.83 | 0.83 |
 
-- **It named the right service and the right version in 5 of 6 scenarios.** In all five, the written diagnosis matches the known cause.
-- **Strict root-cause accuracy is 2 of 6.** In three scenarios the model picked a different category label from the ground truth. The categories overlap: a deploy that leaks connections could be called a bad deploy or resource exhaustion.
-- **One run failed.** On the expired certificate, the metrics analyst kept calling tools until its budget ran out and never answered. It counts as zero in every average.
-- One run per scenario is a small sample, and results will vary between runs and models. A run took 13 to 19 model calls and 20,000 to 42,000 tokens.
+- **It named the right service and the right version (or rightly none) in all 6 scenarios**, and each written diagnosis matches the known cause.
+- **Strict root-cause accuracy is 3 of 6.** The three misses are category labels only. The categories overlap: a deploy that leaks connections could be called a bad deploy or resource exhaustion.
+- **Compared with v0.1.0:** there, the certificate run failed because an agent used up its tool budget without answering. Agents are now told their budget, and one that runs out must answer from the evidence it has. That last step is covered by tests but was not needed in these six runs, so part of the improvement may be chance.
+- One run per scenario is a small sample, and results will vary between runs and models. A run took 13 to 19 model calls and 21,000 to 40,000 tokens.
 
 **Rule-based baseline**, for comparison:
 

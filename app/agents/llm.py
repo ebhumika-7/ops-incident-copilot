@@ -147,6 +147,9 @@ class LLMBrain:
         """Let the model call tools until it answers, then validate the answer."""
         agent = role.replace(" ", "_").replace("-", "_")
         schema = answer.model_json_schema()
+        reply_with_json = (
+            f"Reply with only a JSON object that matches this schema:\n{json.dumps(schema)}"
+        )
         model: Any = self.model
         if tools:
             submit = {
@@ -160,9 +163,12 @@ class LLMBrain:
                     {"type": "function", "function": submit},
                 ]
             )
-            how = f"Use the tools to investigate. When done, answer with the {SUBMIT} tool, once."
+            how = (
+                f"Use the tools to investigate, in at most {MAX_TOOL_ROUNDS} rounds. You can call "
+                f"several tools in one round. When done, answer with the {SUBMIT} tool, once."
+            )
         else:
-            how = "Reply with only a JSON object that matches this schema:\n" + json.dumps(schema)
+            how = reply_with_json
         request = "\n\n".join(
             f"<{key}>\n{_to_json(value)}\n</{key}>" for key, value in data.items()
         )
@@ -203,9 +209,23 @@ class LLMBrain:
                     continue
             if reply.tool_calls or reply.invalid_tool_calls:
                 rounds += 1
-                if rounds > MAX_TOOL_ROUNDS + 1:
+                if rounds > MAX_TOOL_ROUNDS + 1 or not tools:
                     raise LLMError(f"{role} kept calling tools instead of answering")
-                messages += await self._run_tools(ctx, agent, reply, tools, rounds)
+                if rounds > MAX_TOOL_ROUNDS:
+                    # Out of budget. Ask again in a new conversation that has the evidence but no
+                    # tools, so that answering is the only thing left to do.
+                    evidence = _evidence(messages)
+                    model, tools = self.model, ()
+                    messages = [
+                        messages[0],
+                        HumanMessage(
+                            f"{request}\n\n<evidence>\n{evidence}\n</evidence>\n\n"
+                            "The investigation is over and no tools are available. Answer from the "
+                            f"evidence above. {reply_with_json}"
+                        ),
+                    ]
+                    continue
+                messages += await self._run_tools(ctx, agent, reply, tools)
                 repairs = 0  # the limit is for mistakes in a row
                 continue
             try:
@@ -241,12 +261,10 @@ class LLMBrain:
         return reply
 
     async def _run_tools(
-        self, ctx: RunContext, agent: str, reply: AIMessage, allowed: tuple[str, ...], rounds: int
+        self, ctx: RunContext, agent: str, reply: AIMessage, allowed: tuple[str, ...]
     ) -> list[ToolMessage]:
         async def run_one(call: dict) -> ToolMessage:
-            if rounds > MAX_TOOL_ROUNDS:
-                text, status = f"Tool budget used up. Call the {SUBMIT} tool now.", "error"
-            elif call["name"] not in allowed:
+            if call["name"] not in allowed:
                 text, status = f"Unknown tool. Available: {', '.join(allowed)}", "error"
             else:
                 try:
@@ -264,6 +282,18 @@ class LLMBrain:
             for c in reply.invalid_tool_calls
         ]
         return [*results, *broken]
+
+
+def _evidence(messages: list[BaseMessage]) -> str:
+    """Every tool call that was answered, with its result."""
+    calls: dict[str, dict] = {}
+    evidence = []
+    for message in messages:
+        if isinstance(message, AIMessage):
+            calls = {call["id"]: call for call in message.tool_calls}
+        elif isinstance(message, ToolMessage) and (call := calls.get(message.tool_call_id)):
+            evidence.append(f"{call['name']}({json.dumps(call['args'])}):\n{message.text}")
+    return "\n\n".join(evidence)
 
 
 def _to_json(value: Any) -> str:
