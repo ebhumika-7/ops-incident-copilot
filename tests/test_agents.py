@@ -1,0 +1,116 @@
+import pytest
+from psycopg_pool import AsyncConnectionPool
+
+from app.agents.baseline import BaselineBrain
+from app.agents.brain import create_brain
+from app.agents.graph import build_graph
+from app.agents.llm import MAX_TOOL_ROUNDS, LLMBrain, LLMError
+from app.agents.schemas import Incident
+from app.agents.trace import MemoryRecorder, RunContext
+from app.aio import run
+from app.sim.world import build_world
+from app.tools.toolbox import ToolBox
+from tests.fakes import DIAGNOSIS, FINDINGS, INCIDENT, PLAN, ScriptedModel, StubToolBox, script
+
+
+def run_llm(replies):
+    model, recorder = ScriptedModel(script=replies), MemoryRecorder()
+    context = RunContext(StubToolBox(), recorder)
+    graph = build_graph(LLMBrain(model, "test:model"), lambda _: context).compile()
+    state = run(graph.ainvoke({"incident": INCIDENT.model_dump(mode="json")}))
+    return state, recorder.steps, model
+
+
+def test_llm_agents_call_tools_and_produce_a_plan():
+    calls = [("search_logs", {"query": "a"}), ("search_logs", {"query": "b"})]
+    state, steps, model = run_llm(script(log_analyst=[calls, FINDINGS]))
+    assert state["diagnosis"]["culprit_service"] == "api"
+    assert state["plan"]["steps"][0]["action"] == "Roll back api"
+    assert [s["tool_name"] for s in steps if s["step_type"] == "tool_call"] == ["search_logs"] * 2
+    assert sum(s["step_type"] == "llm_call" for s in steps) == 6
+    final = next(m for m in model.seen if any(x.type == "tool" for x in m))
+    assert [m.tool_call_id for m in final if m.type == "tool"] == ["c0", "c1"]
+
+
+def test_invalid_json_is_sent_back_and_repaired():
+    fenced = "Here it is:\n```json\n" + '{"log_focus": "a", "metrics_focus": "b"}' + "\n```"
+    state, _, _ = run_llm(
+        script(supervisor=[fenced], root_cause_synthesizer=["not json", DIAGNOSIS])
+    )
+    assert state["brief"]["log_focus"] == "a"
+    assert state["plan"]["summary"] == PLAN["summary"]
+    with pytest.raises(LLMError, match="valid Brief"):
+        run_llm(script(supervisor=["no"] * 3))
+
+
+def test_an_agent_cannot_use_tools_it_was_not_given():
+    _, steps, model = run_llm(script(log_analyst=[[("search_runbooks", {"query": "x"})], FINDINGS]))
+    assert not [s for s in steps if s["step_type"] == "tool_call"]
+    assert any("Unknown tool" in m[-1].text for m in model.seen)
+
+
+def test_tool_budget_ends_the_loop():
+    endless = [[("search_logs", {"query": "x"})]] * (MAX_TOOL_ROUNDS + 2)
+    with pytest.raises(LLMError, match="kept calling tools"):
+        run_llm(script(log_analyst=endless))
+
+
+def test_low_confidence_gets_one_more_round():
+    unsure = DIAGNOSIS | {"confidence": 0.1}
+    replies = script(root_cause_synthesizer=[unsure, unsure])
+    for role in ("supervisor", "log analyst", "metrics analyst"):
+        replies[role] = replies[role] * 2
+    state, _, _ = run_llm(replies)
+    assert state["rounds"] == 2 and state["plan"]
+
+
+def test_model_configuration_errors_are_clear(monkeypatch):
+    assert create_brain("").name == "baseline"
+    monkeypatch.setenv("OPENAI_API_KEY", "")
+    with pytest.raises(ValueError, match="OPENAI_API_KEY is not set"):
+        create_brain("openai:some-model")
+    with pytest.raises(ValueError, match="provider:model"):
+        create_brain("some-model")
+    with pytest.raises(ValueError, match="unknown LLM provider"):
+        create_brain("nope:some-model")
+
+
+@pytest.mark.parametrize(
+    "model", ["anthropic:claude-opus-5-6", "openai:gpt-5", "groq:llama", "google_genai:gemini"]
+)
+def test_every_provider_accepts_our_tool_schemas(model, monkeypatch):
+    from app.agents.llm import API_KEYS
+    from app.tools.toolbox import TOOLS
+
+    monkeypatch.setenv(API_KEYS[model.partition(":")[0]], "test-key")
+    create_brain(model).model.bind_tools([tool.schema() for tool in TOOLS.values()])
+
+
+@pytest.mark.db
+def test_baseline_completes_every_scenario(db_url):
+    async def go():
+        async with AsyncConnectionPool(db_url, min_size=1, open=False) as pool:
+            for row in build_world().incidents:
+                incident = Incident(**{**vars(row), "id": str(row.id)})
+                box = ToolBox(pool, row.window_start, row.window_end)
+                context = RunContext(box, MemoryRecorder())
+                graph = build_graph(BaselineBrain(), lambda _, c=context: c).compile()
+                state = await graph.ainvoke({"incident": incident.model_dump(mode="json")})
+                results.append((row.title, state, context.recorder.steps))
+
+    results = []
+    run(go())
+    assert len(results) == 6
+    for title, state, steps in results:
+        assert state["plan"]["steps"] and state["diagnosis"]["evidence"], title
+        assert not [s for s in steps if s.get("error")], title
+        d = state["diagnosis"]
+        print(
+            title,
+            "->",
+            d["culprit_service"],
+            d["category"],
+            d["suspect_version"],
+            d["confidence"],
+            state["plan"]["runbook_title"],
+        )

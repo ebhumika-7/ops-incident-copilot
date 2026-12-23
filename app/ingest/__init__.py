@@ -1,1 +1,1 @@
-"""Log and runbook ingestion, chunking and embeddings (M2)."""
+"""Turn raw logs and runbooks into something searchable."""

@@ -1,12 +1,18 @@
 """FastAPI entrypoint for Ops Incident Copilot."""
 
+import asyncio
 import logging
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse
 
+from app import api
+from app.agents.brain import create_brain
 from app.config import settings
 from app.db import create_pool
+from app.migrate import migrate
+from app.runs import Conflict, NotFound, run_service
 
 logging.basicConfig(level=settings.log_level)
 logger = logging.getLogger("ops_copilot")
@@ -14,17 +20,31 @@ logger = logging.getLogger("ops_copilot")
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    pool = create_pool()
-    await pool.open()
-    app.state.pool = pool
-    logger.info("database pool opened")
-    try:
+    brain = create_brain(settings.llm_model)
+    await asyncio.to_thread(migrate, settings.database_url)
+    async with (
+        create_pool() as pool,
+        run_service(settings.database_url, pool, brain) as service,
+    ):
+        app.state.pool = pool
+        app.state.runs = service
+        recovered = await service.recover()
+        logger.info("ready: agents use %s, recovered %d runs", brain.name, recovered)
         yield
-    finally:
-        await pool.close()
 
 
 app = FastAPI(title="Ops Incident Copilot", version="0.1.0", lifespan=lifespan)
+app.include_router(api.router)
+
+
+@app.exception_handler(NotFound)
+async def not_found(request: Request, exc: NotFound) -> JSONResponse:
+    return JSONResponse({"detail": str(exc)}, status_code=404)
+
+
+@app.exception_handler(Conflict)
+async def conflict(request: Request, exc: Conflict) -> JSONResponse:
+    return JSONResponse({"detail": str(exc)}, status_code=409)
 
 
 @app.get("/health")

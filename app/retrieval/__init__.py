@@ -1,1 +1,1 @@
-"""Hybrid retrieval: pgvector similarity + Postgres full-text, fused with RRF (M2)."""
+"""Hybrid search over logs and runbooks."""

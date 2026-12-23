@@ -1,1 +1,1 @@
-"""Tools the agents can call: logs, metrics, deploys, runbooks (M3)."""
+"""Typed, read-only tools the agents use to investigate an incident."""
