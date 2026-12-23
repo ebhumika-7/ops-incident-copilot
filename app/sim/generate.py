@@ -4,8 +4,9 @@ Run it inside the api container:
 
     python -m app.sim.generate [--seed 42]
 
-It wipes the world tables (and anything that depends on them, such as agent runs) and reloads
-them. The same seed always produces the same data.
+It creates or updates the schema, wipes the world tables (and anything that depends on them, such
+as agent runs) and reloads them, then groups and embeds the logs and runbooks so they can be
+searched. The same seed always produces the same data.
 """
 
 import argparse
@@ -14,11 +15,13 @@ import psycopg
 from psycopg.types.json import Jsonb
 
 from app.config import settings
+from app.ingest.pipeline import ingest
+from app.migrate import migrate
 from app.sim.world import World, build_world
 
 WIPE_SQL = (
     "TRUNCATE approvals, agent_steps, agent_runs, incidents, deployments, metrics, "
-    "log_events, runbooks, services RESTART IDENTITY CASCADE"
+    "log_events, log_templates, runbooks, services RESTART IDENTITY CASCADE"
 )
 TABLES = ("services", "log_events", "metrics", "deployments", "runbooks", "incidents")
 
@@ -83,10 +86,14 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--seed", type=int, default=42, help="random seed (default: 42)")
     args = parser.parse_args(argv)
 
+    migrate(settings.database_url)
     world = build_world(args.seed)
     with psycopg.connect(settings.database_url) as conn:
         load(conn, world)
         report(conn, args.seed)
+    print("\nIndexed for search:")
+    for name, count in ingest(settings.database_url).items():
+        print(f"  {name:<20}{count:>8,}")
 
 
 if __name__ == "__main__":

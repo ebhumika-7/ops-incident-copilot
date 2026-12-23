@@ -212,15 +212,23 @@ def _metric_rows(ctx: Ctx) -> list[MetricRow]:
     return rows
 
 
-def _incident_row(scenario: Scenario, start: datetime) -> IncidentRow:
+def incident_window(index: int, scenario: Scenario) -> tuple[datetime, datetime]:
+    """Start and end of the period the incident's alert points at."""
+    start = ANCHOR + timedelta(days=index)
+    first, last = scenario.window
+    return start + timedelta(minutes=first), start + timedelta(minutes=last)
+
+
+def _incident_row(index: int, scenario: Scenario) -> IncidentRow:
+    window_start, window_end = incident_window(index, scenario)
     return IncidentRow(
         id=uuid.uuid5(uuid.NAMESPACE_URL, f"ops-incident-copilot/{scenario.id}"),
         title=scenario.alert_title,
         description=scenario.alert_description,
         severity=scenario.severity,
-        window_start=start + timedelta(minutes=scenario.window[0]),
-        window_end=start + timedelta(minutes=scenario.window[1]),
-        created_at=start + timedelta(minutes=scenario.alert_minute),
+        window_start=window_start,
+        window_end=window_end,
+        created_at=ANCHOR + timedelta(days=index, minutes=scenario.alert_minute),
     )
 
 
@@ -239,7 +247,7 @@ def build_world(seed: int = 42) -> World:
         metrics.extend(_metric_rows(ctx))
         logs.extend(ctx.logs)
         deployments.extend(ctx.deployments)
-        incidents.append(_incident_row(scenario, start))
+        incidents.append(_incident_row(index, scenario))
 
     logs.sort(key=lambda row: (row.ts, row.service, row.level, row.message))
     deployments.sort(key=lambda row: (row.ts, row.service))

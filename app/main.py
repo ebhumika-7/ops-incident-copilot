@@ -1,5 +1,6 @@
 """FastAPI entrypoint for Ops Incident Copilot."""
 
+import asyncio
 import logging
 from contextlib import asynccontextmanager
 
@@ -7,6 +8,7 @@ from fastapi import FastAPI, HTTPException, Request
 
 from app.config import settings
 from app.db import create_pool
+from app.migrate import migrate
 
 logging.basicConfig(level=settings.log_level)
 logger = logging.getLogger("ops_copilot")
@@ -14,6 +16,7 @@ logger = logging.getLogger("ops_copilot")
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    await asyncio.to_thread(migrate, settings.database_url)
     pool = create_pool()
     await pool.open()
     app.state.pool = pool

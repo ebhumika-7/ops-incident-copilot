@@ -47,7 +47,7 @@ Load the synthetic incident data (repeatable; wipes and reloads the tables):
 docker compose exec api python -m app.sim.generate
 ```
 
-Reset the database (wipes local data, re-applies `db/init/*.sql`): `docker compose down -v`
+Delete the database volume and start clean: `docker compose down -v`
 
 ## Local development
 

@@ -1,7 +1,5 @@
--- Ops Incident Copilot schema (M0).
--- Runs automatically the first time the db container starts (docker-entrypoint-initdb.d).
--- After editing: docker compose down -v && docker compose up --build   (this wipes local data)
--- Embedding size 384 matches BAAI/bge-small-en-v1.5 (see docs/BUILD_LOG.md, D-001).
+-- Ops Incident Copilot base schema.
+-- Applied by app/migrate.py. Never edit an applied migration: add a new numbered file instead.
 
 CREATE EXTENSION IF NOT EXISTS vector;
 

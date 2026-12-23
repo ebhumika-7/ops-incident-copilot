@@ -15,6 +15,11 @@ COPY pyproject.toml uv.lock ./
 RUN uv sync --no-dev --locked
 
 COPY app ./app
+COPY db ./db
+
+# Bake the embedding model into the image so containers start without a download
+ENV EMBEDDING_CACHE_DIR=/opt/models
+RUN python -m app.retrieval.embeddings
 
 EXPOSE 8000
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
