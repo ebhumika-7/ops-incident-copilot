@@ -4,13 +4,18 @@ Tests marked `db` need Postgres with pgvector. They wipe and reload data, so the
 against the database named in TEST_DATABASE_URL, never the one the app is configured to use.
 """
 
+import asyncio
 import os
+import sys
 
 import psycopg
 import pytest
 
 from app.sim.generate import load
 from app.sim.world import build_world
+
+if sys.platform == "win32":  # async psycopg does not work with the default Windows event loop
+    asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
 
 TEST_DATABASE_URL = os.environ.get("TEST_DATABASE_URL")
 
