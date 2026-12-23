@@ -84,10 +84,16 @@ def test_an_unparseable_reply_and_an_invented_tool_are_corrected():
     assert any(SUBMIT in m[-1].text and '"findings"' in m[-1].text for m in model.seen)
 
 
-def test_tool_budget_ends_the_loop():
-    endless = [[("search_logs", {"query": "x"})]] * (MAX_TOOL_ROUNDS + 2)
+def test_an_agent_out_of_budget_answers_from_its_evidence():
+    call = [("search_logs", {"query": "x"})]
+    over_budget = [call] * (MAX_TOOL_ROUNDS + 1)
+    state, steps, model = run_llm(script(log_analyst=[*over_budget, FINDINGS]))
+    assert state["plan"]
+    assert sum(s["step_type"] == "tool_call" for s in steps) == MAX_TOOL_ROUNDS
+    final = next(m for m in model.seen if "<evidence>" in m[-1].text)
+    assert len(final) == 2 and final[-1].text.count("search_logs(") == MAX_TOOL_ROUNDS
     with pytest.raises(LLMError, match="kept calling tools"):
-        run_llm(script(log_analyst=endless))
+        run_llm(script(log_analyst=[*over_budget, call]))
 
 
 def test_low_confidence_gets_one_more_round():
