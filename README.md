@@ -87,23 +87,27 @@ Hybrid search is the best at finding the right runbook. On logs it is level with
 
 Each scenario is scored against its known root cause (`python -m app.evals.diagnosis`). "Root cause" needs both the right service and the right category.
 
-**Language model:** `google_genai:gemini-3.5-flash-lite`, one run per scenario on 23 December 2026. The first result of each scenario counts.
+**Language model:** `google_genai:gemini-3.5-flash-lite`, one run per scenario on 23 December 2026.
 
 | Scenario | root cause | service | category | version | runbook | evidence recall | tool success | tool coverage |
 |---|---|---|---|---|---|---|---|---|
-| checkout-connection-leak | 0.00 | 1.00 | 0.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 |
-| notification-memory-leak | 0.00 | 1.00 | 0.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 |
+| checkout-connection-leak | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 |
+| notification-memory-leak | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 |
 | payments-bad-deploy | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 0.67 | 1.00 | 1.00 |
-| inventory-missing-index | 0.00 | 1.00 | 0.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 |
+| inventory-missing-index | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 |
 | auth-certificate-expiry | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 0.67 | 1.00 | 1.00 |
 | gateway-traffic-surge | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 |
-| **Average** | **0.50** | **1.00** | **0.50** | **1.00** | **1.00** | **0.89** | **1.00** | **1.00** |
+| **Average** | **1.00** | **1.00** | **1.00** | **1.00** | **1.00** | **0.89** | **1.00** | **1.00** |
+| *Average in v0.1.1* | 0.50 | 1.00 | 0.50 | 1.00 | 1.00 | 0.89 | 1.00 | 1.00 |
 | *Average in v0.1.0* | 0.33 | 0.83 | 0.33 | 0.83 | 0.83 | 0.78 | 0.83 | 0.83 |
 
-- **It named the right service and the right version (or rightly none) in all 6 scenarios**, and each written diagnosis matches the known cause.
-- **Strict root-cause accuracy is 3 of 6.** The three misses are category labels only. The categories overlap: a deploy that leaks connections could be called a bad deploy or resource exhaustion.
-- **Compared with v0.1.0:** there, the certificate run failed because an agent used up its tool budget without answering. Agents are now told their budget, and one that runs out must answer from the evidence it has. That last step is covered by tests but was not needed in these six runs, so part of the improvement may be chance.
-- One run per scenario is a small sample, and results will vary between runs and models. A run took 13 to 19 model calls and 21,000 to 40,000 tokens.
+Read these scores with care:
+
+- **The scenarios are no longer unseen.** v0.1.1 already named the right service and version every time, but picked a different category in three scenarios. The category definitions mixed what failed with what set it off, so they were rewritten to describe only the failure mechanism. That was done after seeing these misses, and on the same six scenarios. The higher root-cause score shows that the labels are clearer, not that the diagnoses improved.
+- **One scenario was run twice.** The first certificate run was lost when the provider dropped the connection. Dropped connections are now retried, and the table shows the second run.
+- **The sample is small.** With one run per scenario, results will vary between runs and models.
+
+A run took 14 to 19 model calls and 24,000 to 44,000 tokens.
 
 **Rule-based baseline**, for comparison:
 

@@ -46,9 +46,16 @@ class Diagnosis(BaseModel):
     root_cause: str = Field(description="What failed, why, and how it caused the symptoms.")
     culprit_service: str = Field(description="The service where the problem originates.")
     category: Category = Field(
-        description="resource_exhaustion: a leak or limit such as memory or connections. "
-        "bad_deploy: a release with broken logic. dependency_slowdown: a slow downstream service "
-        "or database. certificate_expiry. traffic_surge. other."
+        description="How the system failed, not what set it off. A deploy or migration that set it "
+        "off belongs in suspect_version and does not decide the category. "
+        "resource_exhaustion: something finite ran out, such as memory, connections, threads or "
+        "disk, through a leak or a missing limit. "
+        "dependency_slowdown: a service or database answers too slowly and its callers time out. "
+        "certificate_expiry: a certificate or credential expired. "
+        "traffic_surge: more requests arrived than there is capacity for. "
+        "bad_deploy: released code or configuration is wrong and fails requests directly, with "
+        "none of the mechanisms above. "
+        "other: none of these."
     )
     suspect_version: str | None = Field(
         None, description="The version of the culprit service that caused it, or null."

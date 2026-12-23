@@ -84,6 +84,18 @@ def test_an_unparseable_reply_and_an_invented_tool_are_corrected():
     assert any(SUBMIT in m[-1].text and '"findings"' in m[-1].text for m in model.seen)
 
 
+def test_a_dropped_connection_is_retried(monkeypatch):
+    class RemoteProtocolError(type("TransportError", (Exception,), {})):
+        pass
+
+    monkeypatch.setattr("app.agents.llm.RECONNECT_DELAYS", (0, 0))
+    lost = RemoteProtocolError("Server disconnected")
+    state, steps, _ = run_llm(script(log_analyst=[lost, lost, FINDINGS]))
+    assert state["plan"] and not [s for s in steps if s["step_type"] == "error"]
+    with pytest.raises(LLMError, match="RemoteProtocolError"):
+        run_llm(script(log_analyst=[lost] * 3))
+
+
 def test_an_agent_out_of_budget_answers_from_its_evidence():
     call = [("search_logs", {"query": "x"})]
     over_budget = [call] * (MAX_TOOL_ROUNDS + 1)
