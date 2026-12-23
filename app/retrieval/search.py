@@ -5,6 +5,7 @@ sum(1 / (60 + rank)), so agreement between rankings wins and raw scores never ne
 put on the same scale.
 """
 
+import asyncio
 from collections.abc import Hashable, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -131,7 +132,8 @@ async def _ranked_ids(conn, vector_sql, keyword_sql, params, mode: Mode, limit: 
     rankings = []
     async with conn.cursor(row_factory=scalar_row) as cur:
         if mode != "keyword":
-            await cur.execute(vector_sql, {**params, "vector": embed_query(params["query"])})
+            vector = await asyncio.to_thread(embed_query, params["query"])
+            await cur.execute(vector_sql, {**params, "vector": vector})
             rankings.append(await cur.fetchall())
         if mode != "vector":
             await cur.execute(keyword_sql, params)
