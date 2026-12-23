@@ -31,7 +31,7 @@ def invalid(name, **args):
 def test_invalid_calls_are_rejected():
     assert "unknown tool" in invalid("drop_tables")
     assert "limit" in invalid("search_logs", query="x", limit=1000)
-    assert "query" in invalid("search_logs", query="")
+    assert "query" in invalid("search_runbooks", query="")
     assert "metric" in invalid("query_metrics", metric="secrets; DROP TABLE metrics")
     assert "sql" in invalid("recent_deploys", sql="SELECT 1")
 
@@ -55,10 +55,17 @@ def test_summarize_finds_the_start_of_a_sustained_change():
 def test_tools_return_evidence(db_url):
     logs = call(db_url, "search_logs", query="connection pool timeout", levels=["ERROR"], limit=5)
     assert 0 < len(logs) <= 5 and any("pool" in row["message"] for row in logs)
+    frequent = call(db_url, "search_logs", service="checkout-service", levels=["ERROR"], limit=3)
+    counts = [row["count"] for row in frequent]
+    assert len(counts) == 3 and counts == sorted(counts, reverse=True)
+    assert call(db_url, "search_logs", query="", levels=["ERROR"], limit=1)
     metric = call(db_url, "query_metrics", metric="db_connections", service="checkout-service")[0]
     assert metric["max"] > 90 and metric["sustained_change_since"]
     assert len(metric["series"]) <= toolbox.MAX_SERIES_POINTS
     assert len(call(db_url, "query_metrics", metric="latency_p95_ms")) == 6
+    overview = call(db_url, "query_metrics")
+    assert {"checkout-service", "api-gateway"} <= {row["service"] for row in overview}
+    assert all(row["sustained_change_since"] and "series" not in row for row in overview)
     assert "v2.14.0" in {row["version"] for row in call(db_url, "recent_deploys")}
     assert call(db_url, "search_runbooks", query="connection pool exhausted", limit=1)
 

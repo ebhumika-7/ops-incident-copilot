@@ -9,7 +9,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta
 from statistics import mean, median
-from typing import Any
+from typing import Any, get_args
 
 import psycopg
 from psycopg.rows import dict_row
@@ -18,6 +18,7 @@ from pydantic import ValidationError
 
 from app.retrieval import search
 from app.tools.args import (
+    Metric,
     QueryMetricsArgs,
     RecentDeploysArgs,
     SearchLogsArgs,
@@ -122,6 +123,14 @@ async def _search_logs(box: ToolBox, conn: psycopg.AsyncConnection, args: Search
 
 
 async def _query_metrics(box: ToolBox, conn: psycopg.AsyncConnection, args: QueryMetricsArgs):
+    if args.metric is None:
+        overview = []
+        for metric in get_args(Metric):
+            rows = await _query_metrics(box, conn, args.model_copy(update={"metric": metric}))
+            overview += [row for row in rows if row["sustained_change_since"]]
+        for row in overview:
+            row.pop("series", None)
+        return overview
     start, end = box._range(args)
     cur = await conn.execute(
         "SELECT service, ts, value FROM metrics "
@@ -197,7 +206,8 @@ TOOLS = {
         ),
         Tool(
             "query_metrics",
-            "Read one metric. Each service gets a baseline (from the start of the range), min, "
+            "Without a metric: every sustained change on any service, the best place to start. "
+            "With a metric: each service gets a baseline (from the start of the range), min, "
             "max, last value and when a sustained change began. Name a service to get its series.",
             QueryMetricsArgs,
             _query_metrics,

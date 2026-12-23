@@ -50,6 +50,8 @@ class ScriptedModel(BaseChatModel):
         self.seen.append(list(messages))
         role = next(role for role in self.script if f"the {role} in" in messages[0].text)
         reply = self.script[role].pop(0)
+        if isinstance(reply, Exception):
+            raise reply
         if isinstance(reply, list):
             calls = [{"name": n, "args": a, "id": f"c{i}"} for i, (n, a) in enumerate(reply)]
             message = AIMessage("", tool_calls=calls)

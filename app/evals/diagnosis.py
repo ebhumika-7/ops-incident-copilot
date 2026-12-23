@@ -2,11 +2,13 @@
 
     python -m app.evals.diagnosis
 
-Uses the model in LLM_MODEL, or the rule-based baseline if that is empty. Each scenario runs
-through the real workflow on a temporary incident; its plan is then rejected and the incident
-deleted. With a language model this makes paid API calls.
+Add `--scenario ID` (repeatable) to run only some of them. Uses the model in LLM_MODEL, or the
+rule-based baseline if that is empty. Each scenario runs through the real workflow on a
+temporary incident; its plan is then rejected and the incident deleted. With a language model
+this makes paid API calls.
 """
 
+import argparse
 import json
 import re
 from dataclasses import dataclass, fields
@@ -67,6 +69,12 @@ def score(scenario: Scenario, result: dict, steps: list[dict]) -> Score:
     )
 
 
+def _cost(steps: list[dict]) -> str:
+    calls = [step for step in steps if step["step_type"] == "llm_call"]
+    tokens = sum((call["output_data"]["usage"] or {}).get("total_tokens", 0) for call in calls)
+    return f"[{len(calls)} model calls, {tokens:,} tokens]"
+
+
 async def _run_scenario(
     pool: AsyncConnectionPool, service: RunService, index: int, scenario: Scenario
 ) -> tuple[Score | None, str]:
@@ -94,23 +102,28 @@ async def _run_scenario(
                 (run_id,),
             )
             steps = await cur.fetchall()
+        cost = _cost(steps)
         if row["status"] != "awaiting_approval":
-            return None, f"run {row['status']}: {row['error']}"
+            return None, f"run {row['status']}: {row['error']} {cost}"
         await service.decide(row["approval_id"], "rejected", "evaluation", None)
         await service.wait(run_id)
-        return score(scenario, row["result"], steps), row["result"]["diagnosis"]["root_cause"]
+        return score(scenario, row["result"], steps), (
+            f"{row['result']['diagnosis']['root_cause']} {cost}"
+        )
     finally:
         async with pool.connection() as conn:
             await conn.execute("DELETE FROM incidents WHERE id = %s", (incident_id,))
 
 
 async def evaluate(
-    database_url: str, pool: AsyncConnectionPool, brain: Brain
+    database_url: str, pool: AsyncConnectionPool, brain: Brain, only: list[str] | None = None
 ) -> dict[str, tuple[Score | None, str]]:
     """Failed runs are kept, with no score, and count as zero in the averages."""
     async with run_service(database_url, pool, brain) as service:
         results = {}
         for index, scenario in enumerate(SCENARIOS):
+            if only and scenario.id not in only:
+                continue
             results[scenario.id] = await _run_scenario(pool, service, index, scenario)
         return results
 
@@ -137,9 +150,13 @@ def to_markdown(results: dict[str, tuple[Score | None, str]]) -> str:
 
 
 async def main() -> None:
+    parser = argparse.ArgumentParser(description="Score the agents on the scenarios.")
+    ids = [scenario.id for scenario in SCENARIOS]
+    parser.add_argument("--scenario", action="append", choices=ids, metavar="ID")
+    args = parser.parse_args()
     brain = create_brain(settings.llm_model)
     async with create_pool() as pool:
-        results = await evaluate(settings.database_url, pool, brain)
+        results = await evaluate(settings.database_url, pool, brain, args.scenario)
     print(f"Agents: {brain.name}\n\n{to_markdown(results)}\n")
     print(json.dumps({key: text for key, (_, text) in results.items()}, indent=2))
 

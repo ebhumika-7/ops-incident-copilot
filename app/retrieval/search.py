@@ -75,6 +75,12 @@ _LOG_KEYWORD = f"""
     ORDER BY max(ts_rank(e.message_tsv, q)) DESC, e.template_id LIMIT {CANDIDATES}
 """
 
+_LOG_FREQUENT = f"""
+    SELECT e.template_id FROM log_events e
+    WHERE e.template_id IS NOT NULL AND {_EVENT_FILTER}
+    GROUP BY e.template_id ORDER BY count(*) DESC, e.template_id LIMIT %(limit)s
+"""
+
 # The sample is the event that best matches the query, so an exact id shows up in the result.
 _LOG_GROUPS = f"""
     SELECT t.id AS template_id, t.service, t.template,
@@ -89,7 +95,7 @@ _LOG_GROUPS = f"""
 
 async def search_logs(
     conn: psycopg.AsyncConnection,
-    query: str,
+    query: str | None,
     start: datetime,
     end: datetime,
     *,
@@ -98,8 +104,20 @@ async def search_logs(
     limit: int = 10,
     mode: Mode = "hybrid",
 ) -> list[LogGroup]:
-    params = {"query": query, "start": start, "end": end, "service": service, "levels": levels}
-    ids = await _ranked_ids(conn, _LOG_VECTOR, _LOG_KEYWORD, params, mode, limit)
+    """Without a query, the most frequent groups come first."""
+    params = {
+        "query": query or "",
+        "start": start,
+        "end": end,
+        "service": service,
+        "levels": levels,
+    }
+    if query and query.strip():
+        ids = await _ranked_ids(conn, _LOG_VECTOR, _LOG_KEYWORD, params, mode, limit)
+    else:
+        async with conn.cursor(row_factory=scalar_row) as cur:
+            await cur.execute(_LOG_FREQUENT, {**params, "limit": limit})
+            ids = await cur.fetchall()
     if not ids:
         return []
     async with conn.cursor(row_factory=class_row(LogGroup)) as cur:

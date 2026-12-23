@@ -4,7 +4,7 @@ from psycopg_pool import AsyncConnectionPool
 from app.agents.baseline import BaselineBrain
 from app.agents.brain import create_brain
 from app.agents.graph import build_graph
-from app.agents.llm import MAX_TOOL_ROUNDS, LLMBrain, LLMError
+from app.agents.llm import MAX_TOOL_ROUNDS, SUBMIT, LLMBrain, LLMError
 from app.agents.schemas import Incident
 from app.agents.trace import MemoryRecorder, RunContext
 from app.aio import run
@@ -47,6 +47,41 @@ def test_an_agent_cannot_use_tools_it_was_not_given():
     _, steps, model = run_llm(script(log_analyst=[[("search_runbooks", {"query": "x"})], FINDINGS]))
     assert not [s for s in steps if s["step_type"] == "tool_call"]
     assert any("Unknown tool" in m[-1].text for m in model.seen)
+
+
+def test_answers_can_be_submitted_with_a_tool_call():
+    good, bad = [(SUBMIT, FINDINGS)], [(SUBMIT, {"summary": 1})]
+    state, steps, _ = run_llm(script(log_analyst=[bad, good]))
+    assert state["log_findings"]["summary"] == FINDINGS["summary"]
+    assert not [s for s in steps if s["step_type"] == "tool_call"]
+    with pytest.raises(LLMError, match="valid Findings"):
+        run_llm(script(log_analyst=[bad] * 3))
+
+
+def test_a_tool_call_rejected_by_the_provider_is_corrected():
+    class ProviderError(Exception):
+        body = {"error": {"code": "tool_use_failed", "message": "query: too short"}}
+
+    state, steps, _ = run_llm(script(log_analyst=[ProviderError(), FINDINGS]))
+    assert state["plan"]
+    assert [s["error"] for s in steps if s["step_type"] == "tool_call"] == ["query: too short"]
+    with pytest.raises(LLMError, match="malformed replies"):
+        run_llm(script(log_analyst=[ProviderError()] * 3))
+    with pytest.raises(LLMError, match="model call failed"):
+        run_llm(script(log_analyst=[RuntimeError("down")]))
+
+
+def test_an_unparseable_reply_and_an_invented_tool_are_corrected():
+    class Unparseable(Exception):
+        body = {"error": {"code": "output_parse_failed", "message": "Parsing failed."}}
+
+    class InventedTool(Exception):
+        body = {"error": {"code": "tool_use_failed", "message": "no such tool"}}
+
+    answer = [(SUBMIT, FINDINGS)]
+    state, _, model = run_llm(script(metrics_analyst=[Unparseable(), InventedTool(), answer]))
+    assert state["plan"]
+    assert any(SUBMIT in m[-1].text and '"findings"' in m[-1].text for m in model.seen)
 
 
 def test_tool_budget_ends_the_loop():
