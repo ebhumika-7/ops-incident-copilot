@@ -4,7 +4,7 @@ from psycopg_pool import AsyncConnectionPool
 from app.agents.baseline import BaselineBrain
 from app.agents.brain import create_brain
 from app.agents.graph import build_graph
-from app.agents.llm import MAX_TOOL_ROUNDS, SUBMIT, LLMBrain, LLMError
+from app.agents.llm import MAX_TOOL_ROUNDS, REPEATED, SUBMIT, LLMBrain, LLMError
 from app.agents.schemas import Incident
 from app.agents.trace import MemoryRecorder, RunContext
 from app.aio import run
@@ -41,6 +41,40 @@ def test_invalid_json_is_sent_back_and_repaired():
     assert state["plan"]["summary"] == PLAN["summary"]
     with pytest.raises(LLMError, match="valid Brief"):
         run_llm(script(supervisor=["no"] * 3))
+
+
+def test_a_stray_reply_does_not_restart_the_investigation():
+    """Seen with a real model: an unrelated text, after which the planner searched again."""
+    search = [("search_runbooks", {"query": "x"})]
+    with_null = [("search_runbooks", {"query": "x", "limit": None})]
+    answer = [(SUBMIT, PLAN)]
+    state, steps, model = run_llm(
+        script(remediation_planner=[search, "An unrelated story.", search, with_null, answer])
+    )
+    assert state["plan"]["summary"] == PLAN["summary"]
+    assert [s["tool_name"] for s in steps if s["step_type"] == "tool_call"] == ["search_runbooks"]
+    assert "do not repeat the investigation" in next(
+        m[-1].text for m in model.seen if "discarded" in m[-1].text
+    )
+    assert not any("unrelated story" in x.text for x in model.seen[-1])
+    assert [x.text for x in model.seen[-1] if x.type == "tool"][1:] == [REPEATED] * 2
+
+
+def test_a_plan_cannot_name_a_version_nobody_saw():
+    def plan(action):
+        return PLAN | {"steps": [{"action": action, "service": "api", "risk": "low"}]}
+
+    replies = {"root_cause_synthesizer": [DIAGNOSIS | {"suspect_version": "v4.2.0"}]}
+    guess, honest = plan("Go back to v4.1.0."), plan("Go from v4.2.0 to the previous version")
+    for wrong, right in (([(SUBMIT, guess)], [(SUBMIT, honest)]), (guess, honest)):
+        state, _, _ = run_llm(
+            script(**{k: list(v) for k, v in replies.items()}, remediation_planner=[wrong, right])
+        )
+        assert state["plan"]["steps"][0]["action"] == honest["steps"][0]["action"]
+        with pytest.raises(LLMError, match="valid RemediationPlan"):
+            run_llm(
+                script(**{k: list(v) for k, v in replies.items()}, remediation_planner=[wrong] * 3)
+            )
 
 
 def test_an_agent_cannot_use_tools_it_was_not_given():
@@ -97,15 +131,14 @@ def test_a_dropped_connection_is_retried(monkeypatch):
 
 
 def test_an_agent_out_of_budget_answers_from_its_evidence():
-    call = [("search_logs", {"query": "x"})]
-    over_budget = [call] * (MAX_TOOL_ROUNDS + 1)
+    over_budget = [[("search_logs", {"query": f"q{n}"})] for n in range(MAX_TOOL_ROUNDS + 1)]
     state, steps, model = run_llm(script(log_analyst=[*over_budget, FINDINGS]))
     assert state["plan"]
     assert sum(s["step_type"] == "tool_call" for s in steps) == MAX_TOOL_ROUNDS
     final = next(m for m in model.seen if "<evidence>" in m[-1].text)
     assert len(final) == 2 and final[-1].text.count("search_logs(") == MAX_TOOL_ROUNDS
     with pytest.raises(LLMError, match="kept calling tools"):
-        run_llm(script(log_analyst=[*over_budget, call]))
+        run_llm(script(log_analyst=[*over_budget, over_budget[0]]))
 
 
 def test_low_confidence_gets_one_more_round():

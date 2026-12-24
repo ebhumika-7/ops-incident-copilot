@@ -10,12 +10,13 @@ import asyncio
 import json
 import logging
 import os
+import re
 from typing import Any, TypeVar
 
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.rate_limiters import InMemoryRateLimiter
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel
 
 from app.agents.schemas import Brief, Diagnosis, Findings, Incident, RemediationPlan
 from app.agents.trace import RunContext, timed
@@ -29,6 +30,8 @@ MAX_TOOL_ROUNDS = 6
 MAX_REPAIRS = 2
 RECONNECT_DELAYS = (1, 5, 15)  # seconds
 SUBMIT = "json"  # the name gpt-oss models use for this even when no such tool exists
+REPEATED = "You already made this exact call. Its result is above; use it instead of asking again."
+VERSION = re.compile(r"(?<![\d.])v?(\d+\.\d+\.\d+)(?!\.?\d)")
 REJECTIONS = ("tool_use_failed", "output_parse_failed")
 MAX_RETRIES = 8  # the provider clients wait as long as a rate-limit response asks them to
 API_KEYS = {
@@ -57,7 +60,9 @@ TASKS = {
     "where the problem originates from services that only show symptoms. Blame a deploy only if "
     "the evidence links it to the failure. Lower your confidence if key evidence is missing.",
     "remediation planner": "Find the runbook that fits the diagnosis and write a plan: stop the "
-    "impact first, then fix the cause. A human must approve the plan before anything runs.",
+    "impact first, then fix the cause. A human must approve the plan before anything runs. "
+    "Name only versions that appear in the evidence. If you do not know which version to roll back "
+    "to, write 'the previous version'.",
 }
 
 
@@ -198,6 +203,7 @@ class LLMBrain:
             SystemMessage(SYSTEM.format(role=role, task=TASKS[role])),
             HumanMessage(f"{request}\n\n{how}"),
         ]
+        answered: set[str] = set()  # tool calls that have already returned a result
         rounds = repairs = 0
         while True:
             try:
@@ -218,8 +224,8 @@ class LLMBrain:
             submitted = next((c for c in reply.tool_calls if c["name"] == SUBMIT), None)
             if submitted:
                 try:
-                    return answer.model_validate(submitted["args"])
-                except ValidationError as exc:
+                    return _check_versions(answer.model_validate(submitted["args"]), messages)
+                except ValueError as exc:  # includes pydantic's ValidationError
                     repairs += 1
                     if repairs > MAX_REPAIRS:
                         raise LLMError(f"{role} did not submit a valid {answer.__name__}") from exc
@@ -247,16 +253,28 @@ class LLMBrain:
                         ),
                     ]
                     continue
-                messages += await self._run_tools(ctx, agent, reply, tools)
+                messages += await self._run_tools(ctx, agent, reply, tools, answered)
                 repairs = 0  # the limit is for mistakes in a row
                 continue
+            text = str(reply.text)
             try:
-                return answer.model_validate_json(_extract_json(str(reply.text)))
-            except ValidationError as exc:
+                result = answer.model_validate_json(_extract_json(text))
+                return _check_versions(result, messages)
+            except ValueError as exc:
                 repairs += 1
                 if repairs > MAX_REPAIRS:
                     raise LLMError(f"{role} did not return valid {answer.__name__} JSON") from exc
-                messages.append(HumanMessage(f"That is not valid. Reply with only JSON.\n{exc}"))
+                problem = f"That is not valid.\n{exc}"
+                if "{" not in text:  # not even an attempt, so do not let it distract the model
+                    messages.pop()
+                    problem = "Your last reply was not an answer and has been discarded."
+                again = (
+                    "You still have all the evidence above, so do not repeat the investigation. "
+                    f"Answer with the {SUBMIT} tool, once."
+                    if tools
+                    else reply_with_json
+                )
+                messages.append(HumanMessage(f"{problem}\n{again}"))
 
     async def _call(
         self, ctx: RunContext, agent: str, model: Any, messages: list[BaseMessage]
@@ -283,16 +301,27 @@ class LLMBrain:
         return reply
 
     async def _run_tools(
-        self, ctx: RunContext, agent: str, reply: AIMessage, allowed: tuple[str, ...]
+        self,
+        ctx: RunContext,
+        agent: str,
+        reply: AIMessage,
+        allowed: tuple[str, ...],
+        answered: set[str],
     ) -> list[ToolMessage]:
         async def run_one(call: dict) -> ToolMessage:
+            arguments = {name: value for name, value in call["args"].items() if value is not None}
+            key = json.dumps([call["name"], arguments], sort_keys=True)
             if call["name"] not in allowed:
                 text, status = f"Unknown tool. Available: {', '.join(allowed)}", "error"
+            elif key in answered:
+                text, status = REPEATED, "success"
             else:
+                answered.add(key)
                 try:
                     result = await ctx.call_tool(agent, call["name"], call["args"])
                     text, status = json.dumps(result), "success"
                 except ToolError as exc:
+                    answered.discard(key)  # a failed call may be tried again
                     text, status = f"Error: {exc}", "error"
             return ToolMessage(text, tool_call_id=call["id"], status=status)
 
@@ -306,6 +335,20 @@ class LLMBrain:
         return [*results, *broken]
 
 
+def _check_versions[A: BaseModel](answer: A, messages: list[BaseMessage]) -> A:
+    """A plan must not name a version the agent never saw: a guess could be rolled back to."""
+    if isinstance(answer, RemediationPlan):
+        # The request and the tool results, but not what the model itself wrote.
+        seen = "\n".join(m.text for m in messages if isinstance(m, HumanMessage | ToolMessage))
+        if set(VERSION.findall(answer.model_dump_json())) - set(VERSION.findall(seen)):
+            # Naming the version here would make it count as seen on the next attempt.
+            raise ValueError(
+                "The plan names a version that is not in the evidence. "
+                "Write 'the previous version' instead of guessing."
+            )
+    return answer
+
+
 def _evidence(messages: list[BaseMessage]) -> str:
     """Every tool call that was answered, with its result."""
     calls: dict[str, dict] = {}
@@ -314,6 +357,8 @@ def _evidence(messages: list[BaseMessage]) -> str:
         if isinstance(message, AIMessage):
             calls = {call["id"]: call for call in message.tool_calls}
         elif isinstance(message, ToolMessage) and (call := calls.get(message.tool_call_id)):
+            if message.text == REPEATED:
+                continue
             evidence.append(f"{call['name']}({json.dumps(call['args'])}):\n{message.text}")
     return "\n\n".join(evidence)
 
