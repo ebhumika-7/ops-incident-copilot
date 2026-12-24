@@ -47,7 +47,7 @@ async function api(path, options = {}) {
   if (response.ok) return response;
   const body = await response.json().catch(() => ({}));
   const message = typeof body.detail === "string" ? body.detail : `Request failed (${response.status})`;
-  if (response.status === 401) signOut(message);
+  if (response.status === 401) signOut("That is not this app's key. Check API_KEY in .env.");
   throw new ApiError(response.status, message);
 }
 const getJson = async (path) => (await api(path)).json();
