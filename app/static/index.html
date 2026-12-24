@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:">
+  <title>Ops Incident Copilot</title>
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <form id="sign-in" class="sign-in" hidden>
+    <img src="icon.svg" alt="" width="40" height="40">
+    <h1>Ops Incident Copilot</h1>
+    <p>Diagnose incidents with AI agents. Nothing runs without your approval.</p>
+    <label for="key">App key</label>
+    <input id="key" type="password" autocomplete="off" required aria-describedby="key-help">
+    <p id="sign-in-error" class="error" role="alert"></p>
+    <button class="primary">Continue</button>
+    <p id="key-help" class="hint">This is the app's own <code>API_KEY</code>, not your Gemini or other AI provider key. On a local install it is <code>local-dev-key</code> unless you changed it.</p>
+  </form>
+
+  <div id="workspace" class="workspace" hidden>
+    <aside class="sidebar">
+      <div class="brand">
+        <img src="icon.svg" alt="" width="28" height="28">
+        <h1>Ops Incident Copilot</h1>
+      </div>
+      <div class="filters">
+        <input id="search" type="search" placeholder="Search incidents" aria-label="Search incidents">
+        <div id="filter" class="segmented" role="group" aria-label="Filter incidents"></div>
+      </div>
+      <nav aria-label="Incidents"><ul id="incidents"></ul></nav>
+      <footer>
+        <span>Demo with synthetic data</span>
+        <button id="sign-out" type="button" class="quiet">Sign out</button>
+      </footer>
+    </aside>
+    <main id="detail" tabindex="-1"></main>
+  </div>
+  <p id="announce" class="visually-hidden" aria-live="polite"></p>
+</body>
+</html>

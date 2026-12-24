@@ -3,9 +3,11 @@
 import asyncio
 import logging
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
 
 from app import api
 from app.agents.brain import create_brain
@@ -64,3 +66,7 @@ async def health_db(request: Request) -> dict:
         logger.exception("database health check failed")
         raise HTTPException(status_code=503, detail="database unavailable") from exc
     return {"status": "ok", "pgvector": row[0] if row else None}
+
+
+# The web page. Mounted last, so it only gets paths that no endpoint above has claimed.
+app.mount("/", StaticFiles(directory=Path(__file__).parent / "static", html=True))

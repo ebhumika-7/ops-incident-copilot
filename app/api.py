@@ -19,6 +19,7 @@ from app.runs import Decision, RunService
 from app.tools.toolbox import MAX_RANGE
 
 POLL_SECONDS = 0.5
+CHART_POINTS = 200
 
 
 def require_api_key(
@@ -95,13 +96,47 @@ async def create_incident(request: Request, incident: IncidentIn) -> dict:
 
 @router.get("/incidents")
 async def list_incidents(request: Request) -> list[dict]:
-    return await _fetch(request, "SELECT * FROM incidents ORDER BY created_at DESC LIMIT 100")
+    """The newest incidents, each with the state of its latest run (null if never diagnosed)."""
+    return await _fetch(
+        request,
+        "SELECT i.*, r.status AS run_status, r.decision FROM incidents i LEFT JOIN LATERAL ("
+        "  SELECT r.status, a.decision FROM agent_runs r LEFT JOIN approvals a ON a.run_id = r.id"
+        "  WHERE r.incident_id = i.id ORDER BY r.started_at DESC LIMIT 1"
+        ") r ON true ORDER BY i.created_at DESC LIMIT 100",
+    )
 
 
 @router.get("/incidents/{incident_id}")
 async def get_incident(request: Request, incident_id: UUID) -> dict:
     sql = "SELECT * FROM incidents WHERE id = %s"
     return await _fetch_one(request, "incident", sql, incident_id)
+
+
+@router.get("/incidents/{incident_id}/signals")
+async def get_signals(request: Request, incident_id: UUID) -> dict:
+    """Metrics and deploys in the incident window, for charts: metrics[metric][service] = points."""
+    incident = await get_incident(request, incident_id)
+    start, end = incident["window_start"], incident["window_end"]
+    metrics: dict[str, dict[str, list]] = {}
+    if not (start and end):
+        return {"start": start, "end": end, "metrics": metrics, "deployments": []}
+    bucket = max(timedelta(minutes=1), (end - start) / CHART_POINTS)
+    rows = await _fetch(
+        request,
+        "SELECT metric, service, date_bin(%s, ts, %s) AS at, round(avg(value)::numeric, 2)::float8 "
+        "AS value FROM metrics WHERE ts >= %s AND ts <= %s GROUP BY 1, 2, 3 ORDER BY 1, 2, 3",
+        *(bucket, start, start, end),
+    )
+    for row in rows:
+        points = metrics.setdefault(row["metric"], {}).setdefault(row["service"], [])
+        points.append([row["at"], row["value"]])
+    deployments = await _fetch(
+        request,
+        "SELECT ts, service, version, summary FROM deployments WHERE ts >= %s AND ts <= %s "
+        "ORDER BY ts LIMIT 100",
+        *(start, end),
+    )
+    return {"start": start, "end": end, "metrics": metrics, "deployments": deployments}
 
 
 @router.post("/incidents/{incident_id}/diagnose", status_code=202)
