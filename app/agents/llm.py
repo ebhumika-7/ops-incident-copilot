@@ -29,6 +29,7 @@ MAX_TOOL_ROUNDS = 6
 MAX_REPAIRS = 2
 RECONNECT_DELAYS = (1, 5, 15)  # seconds
 SUBMIT = "json"  # the name gpt-oss models use for this even when no such tool exists
+REPEATED = "You already made this exact call. Its result is above; use it instead of asking again."
 REJECTIONS = ("tool_use_failed", "output_parse_failed")
 MAX_RETRIES = 8  # the provider clients wait as long as a rate-limit response asks them to
 API_KEYS = {
@@ -198,6 +199,7 @@ class LLMBrain:
             SystemMessage(SYSTEM.format(role=role, task=TASKS[role])),
             HumanMessage(f"{request}\n\n{how}"),
         ]
+        answered: set[str] = set()  # tool calls that have already returned a result
         rounds = repairs = 0
         while True:
             try:
@@ -247,16 +249,27 @@ class LLMBrain:
                         ),
                     ]
                     continue
-                messages += await self._run_tools(ctx, agent, reply, tools)
+                messages += await self._run_tools(ctx, agent, reply, tools, answered)
                 repairs = 0  # the limit is for mistakes in a row
                 continue
+            text = str(reply.text)
             try:
-                return answer.model_validate_json(_extract_json(str(reply.text)))
+                return answer.model_validate_json(_extract_json(text))
             except ValidationError as exc:
                 repairs += 1
                 if repairs > MAX_REPAIRS:
                     raise LLMError(f"{role} did not return valid {answer.__name__} JSON") from exc
-                messages.append(HumanMessage(f"That is not valid. Reply with only JSON.\n{exc}"))
+                problem = f"That is not valid.\n{exc}"
+                if "{" not in text:  # not even an attempt, so do not let it distract the model
+                    messages.pop()
+                    problem = "Your last reply was not an answer and has been discarded."
+                again = (
+                    "You still have all the evidence above, so do not repeat the investigation. "
+                    f"Answer with the {SUBMIT} tool, once."
+                    if tools
+                    else reply_with_json
+                )
+                messages.append(HumanMessage(f"{problem}\n{again}"))
 
     async def _call(
         self, ctx: RunContext, agent: str, model: Any, messages: list[BaseMessage]
@@ -283,16 +296,27 @@ class LLMBrain:
         return reply
 
     async def _run_tools(
-        self, ctx: RunContext, agent: str, reply: AIMessage, allowed: tuple[str, ...]
+        self,
+        ctx: RunContext,
+        agent: str,
+        reply: AIMessage,
+        allowed: tuple[str, ...],
+        answered: set[str],
     ) -> list[ToolMessage]:
         async def run_one(call: dict) -> ToolMessage:
+            arguments = {name: value for name, value in call["args"].items() if value is not None}
+            key = json.dumps([call["name"], arguments], sort_keys=True)
             if call["name"] not in allowed:
                 text, status = f"Unknown tool. Available: {', '.join(allowed)}", "error"
+            elif key in answered:
+                text, status = REPEATED, "success"
             else:
+                answered.add(key)
                 try:
                     result = await ctx.call_tool(agent, call["name"], call["args"])
                     text, status = json.dumps(result), "success"
                 except ToolError as exc:
+                    answered.discard(key)  # a failed call may be tried again
                     text, status = f"Error: {exc}", "error"
             return ToolMessage(text, tool_call_id=call["id"], status=status)
 
@@ -314,6 +338,8 @@ def _evidence(messages: list[BaseMessage]) -> str:
         if isinstance(message, AIMessage):
             calls = {call["id"]: call for call in message.tool_calls}
         elif isinstance(message, ToolMessage) and (call := calls.get(message.tool_call_id)):
+            if message.text == REPEATED:
+                continue
             evidence.append(f"{call['name']}({json.dumps(call['args'])}):\n{message.text}")
     return "\n\n".join(evidence)
 
