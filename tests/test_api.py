@@ -46,7 +46,7 @@ def test_api_key_is_required(no_lifespan, monkeypatch):
 def test_web_page_is_public_but_holds_no_data(no_lifespan):
     page = no_lifespan.get("/")
     assert page.status_code == 200 and "Ops Incident Copilot" in page.text
-    for name in ("app.js", "style.css"):
+    for name in ("app.js", "style.css", "icon.svg"):
         assert name in page.text and no_lifespan.get(f"/{name}").status_code == 200
     assert no_lifespan.get("/../config.py").status_code == 404
 
@@ -76,6 +76,17 @@ def test_full_flow_over_http(client):
     )
     assert created.status_code == 201
     incident_id = created.json()["id"]
+
+    def listed():
+        return next(row for row in client.get("/incidents").json() if row["id"] == incident_id)
+
+    assert listed()["run_status"] is None
+    signals = client.get(f"/incidents/{incident_id}/signals").json()
+    assert len(signals["metrics"]) == 6 and signals["deployments"]
+    points = signals["metrics"]["error_rate_pct"]["api-gateway"]
+    assert 30 <= len(points) <= 201 and points[-1][1] > 5 * points[0][1]
+    assert signals["start"] <= points[0][0] and points[-1][0] <= signals["end"]
+
     started = client.post(f"/incidents/{incident_id}/diagnose")
     assert started.status_code == 202
     run_id = started.json()["run_id"]
@@ -99,6 +110,7 @@ def test_full_flow_over_http(client):
             break
         time.sleep(0.05)
     assert run["status"] == "completed" and run["result"]["executed"]
+    assert (listed()["run_status"], listed()["decision"]) == ("completed", "approved")
     trace = client.get(f"/incidents/{incident_id}/trace").json()["runs"][0]
     assert {"supervisor", "log_analyst", "human", "executor"} <= {
         s["agent"] for s in trace["steps"]
@@ -111,6 +123,7 @@ def test_bad_requests(client):
     for method, path in (
         ("GET", f"/incidents/{missing}"),
         ("GET", f"/incidents/{missing}/trace"),
+        ("GET", f"/incidents/{missing}/signals"),
         ("POST", f"/incidents/{missing}/diagnose"),
         ("GET", f"/runs/{missing}/events"),
     ):
