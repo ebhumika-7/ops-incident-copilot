@@ -43,6 +43,14 @@ def test_api_key_is_required(no_lifespan, monkeypatch):
     assert no_lifespan.get("/health").status_code == 200
 
 
+def test_web_page_is_public_but_holds_no_data(no_lifespan):
+    page = no_lifespan.get("/")
+    assert page.status_code == 200 and "Ops Incident Copilot" in page.text
+    for name in ("app.js", "style.css"):
+        assert name in page.text and no_lifespan.get(f"/{name}").status_code == 200
+    assert no_lifespan.get("/../config.py").status_code == 404
+
+
 def test_every_endpoint_but_health_is_protected(no_lifespan):
     some_id = "00000000-0000-0000-0000-000000000000"
     for path, methods in no_lifespan.get("/openapi.json").json()["paths"].items():

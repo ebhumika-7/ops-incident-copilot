@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:">
+  <title>Ops Incident Copilot</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="style.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <header class="top">
+    <h1>Ops Incident Copilot</h1>
+    <p>Synthetic data. Approved plans are a dry run.</p>
+    <button id="sign-out" class="quiet" hidden>Forget API key</button>
+  </header>
+
+  <form id="sign-in" class="sign-in" hidden>
+    <h2>Enter the API key</h2>
+    <p>It is the <code>API_KEY</code> the server was started with. This tab forgets it when closed.</p>
+    <label for="key">API key</label>
+    <input id="key" type="password" autocomplete="off" required>
+    <p id="sign-in-error" class="error" role="alert"></p>
+    <button class="primary">Continue</button>
+  </form>
+
+  <div id="workspace" class="workspace" hidden>
+    <nav aria-label="Incidents">
+      <h2>Incidents</h2>
+      <ul id="incidents"></ul>
+    </nav>
+    <main id="detail" tabindex="-1"></main>
+  </div>
+  <p id="announce" class="visually-hidden" aria-live="polite"></p>
+</body>
+</html>
