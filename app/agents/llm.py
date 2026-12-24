@@ -10,12 +10,13 @@ import asyncio
 import json
 import logging
 import os
+import re
 from typing import Any, TypeVar
 
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.rate_limiters import InMemoryRateLimiter
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel
 
 from app.agents.schemas import Brief, Diagnosis, Findings, Incident, RemediationPlan
 from app.agents.trace import RunContext, timed
@@ -30,6 +31,7 @@ MAX_REPAIRS = 2
 RECONNECT_DELAYS = (1, 5, 15)  # seconds
 SUBMIT = "json"  # the name gpt-oss models use for this even when no such tool exists
 REPEATED = "You already made this exact call. Its result is above; use it instead of asking again."
+VERSION = re.compile(r"(?<![\d.])v?(\d+\.\d+\.\d+)(?!\.?\d)")
 REJECTIONS = ("tool_use_failed", "output_parse_failed")
 MAX_RETRIES = 8  # the provider clients wait as long as a rate-limit response asks them to
 API_KEYS = {
@@ -58,7 +60,9 @@ TASKS = {
     "where the problem originates from services that only show symptoms. Blame a deploy only if "
     "the evidence links it to the failure. Lower your confidence if key evidence is missing.",
     "remediation planner": "Find the runbook that fits the diagnosis and write a plan: stop the "
-    "impact first, then fix the cause. A human must approve the plan before anything runs.",
+    "impact first, then fix the cause. A human must approve the plan before anything runs. "
+    "Name only versions that appear in the evidence. If you do not know which version to roll back "
+    "to, write 'the previous version'.",
 }
 
 
@@ -220,8 +224,8 @@ class LLMBrain:
             submitted = next((c for c in reply.tool_calls if c["name"] == SUBMIT), None)
             if submitted:
                 try:
-                    return answer.model_validate(submitted["args"])
-                except ValidationError as exc:
+                    return _check_versions(answer.model_validate(submitted["args"]), messages)
+                except ValueError as exc:  # includes pydantic's ValidationError
                     repairs += 1
                     if repairs > MAX_REPAIRS:
                         raise LLMError(f"{role} did not submit a valid {answer.__name__}") from exc
@@ -254,8 +258,9 @@ class LLMBrain:
                 continue
             text = str(reply.text)
             try:
-                return answer.model_validate_json(_extract_json(text))
-            except ValidationError as exc:
+                result = answer.model_validate_json(_extract_json(text))
+                return _check_versions(result, messages)
+            except ValueError as exc:
                 repairs += 1
                 if repairs > MAX_REPAIRS:
                     raise LLMError(f"{role} did not return valid {answer.__name__} JSON") from exc
@@ -328,6 +333,20 @@ class LLMBrain:
             for c in reply.invalid_tool_calls
         ]
         return [*results, *broken]
+
+
+def _check_versions[A: BaseModel](answer: A, messages: list[BaseMessage]) -> A:
+    """A plan must not name a version the agent never saw: a guess could be rolled back to."""
+    if isinstance(answer, RemediationPlan):
+        # The request and the tool results, but not what the model itself wrote.
+        seen = "\n".join(m.text for m in messages if isinstance(m, HumanMessage | ToolMessage))
+        if set(VERSION.findall(answer.model_dump_json())) - set(VERSION.findall(seen)):
+            # Naming the version here would make it count as seen on the next attempt.
+            raise ValueError(
+                "The plan names a version that is not in the evidence. "
+                "Write 'the previous version' instead of guessing."
+            )
+    return answer
 
 
 def _evidence(messages: list[BaseMessage]) -> str:

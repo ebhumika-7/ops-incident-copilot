@@ -60,6 +60,23 @@ def test_a_stray_reply_does_not_restart_the_investigation():
     assert [x.text for x in model.seen[-1] if x.type == "tool"][1:] == [REPEATED] * 2
 
 
+def test_a_plan_cannot_name_a_version_nobody_saw():
+    def plan(action):
+        return PLAN | {"steps": [{"action": action, "service": "api", "risk": "low"}]}
+
+    replies = {"root_cause_synthesizer": [DIAGNOSIS | {"suspect_version": "v4.2.0"}]}
+    guess, honest = plan("Go back to v4.1.0."), plan("Go from v4.2.0 to the previous version")
+    for wrong, right in (([(SUBMIT, guess)], [(SUBMIT, honest)]), (guess, honest)):
+        state, _, _ = run_llm(
+            script(**{k: list(v) for k, v in replies.items()}, remediation_planner=[wrong, right])
+        )
+        assert state["plan"]["steps"][0]["action"] == honest["steps"][0]["action"]
+        with pytest.raises(LLMError, match="valid RemediationPlan"):
+            run_llm(
+                script(**{k: list(v) for k, v in replies.items()}, remediation_planner=[wrong] * 3)
+            )
+
+
 def test_an_agent_cannot_use_tools_it_was_not_given():
     _, steps, model = run_llm(script(log_analyst=[[("search_runbooks", {"query": "x"})], FINDINGS]))
     assert not [s for s in steps if s["step_type"] == "tool_call"]
